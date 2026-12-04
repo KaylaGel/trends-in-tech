@@ -1,8 +1,6 @@
-# Tool trends
+# Trends in Tech (Tools & Technologies)
 
-Dashboard for skill demand in Data Engineering and AI / ML job postings. It reads two tables, `silver.jobs_cleaned` and `gold.skills_extracted`. The pipeline that fills them is a separate private repo.
-
-The dashboard reads a Parquet snapshot of those tables from `data/`. It does not connect to the database unless `DATABASE_URL` is set, so the deployed app has no access to it.
+Dashboard for skill demand across engineering domains. It reads two tables from job listings and derived tools and technologies. 
 
 ```bash
 python -m venv .venv
