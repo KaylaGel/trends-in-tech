@@ -12,6 +12,21 @@ import pandas as pd
 
 FOCUS_ROLES = ("Data Engineering", "AI / ML")
 
+
+_TEXT_COLUMNS = {"role", "skill"}
+
+
+def _empty(columns: list[str]) -> pd.DataFrame:
+    """Zero-row frame with real dtypes, so sorting and nlargest still work."""
+    return pd.DataFrame({
+        col: pd.Series(
+            dtype="object" if col in _TEXT_COLUMNS
+            else "datetime64[ns]" if col == "period"
+            else "float64"
+        )
+        for col in columns
+    })
+
 # Obvious duplicate names left by extraction. Variants that are different
 # products (pyspark vs spark, azure databricks vs databricks) stay separate.
 SKILL_ALIASES = {
@@ -109,7 +124,7 @@ def aggregate_mentions(mentions: pd.DataFrame, hide_generic: bool) -> pd.DataFra
 def attach_share(mentions: pd.DataFrame, volume: pd.DataFrame) -> pd.DataFrame:
     """Add each period's posting count and the share of those postings."""
     if mentions.empty or volume.empty:
-        return pd.DataFrame(columns=["role", "period", "skill", "mentions", "jobs", "share"])
+        return _empty(["role", "period", "skill", "mentions", "jobs", "share"])
     out = _with_periods(mentions).merge(_with_periods(volume), on=["role", "period"], how="left")
     jobs = out["jobs"].fillna(0)
     out["share"] = (out["mentions"] / jobs.replace(0, pd.NA) * 100).astype(float)
@@ -124,7 +139,7 @@ def role_totals(mentions: pd.DataFrame, volume: pd.DataFrame) -> pd.DataFrame:
     """
     columns = ["role", "skill", "mentions", "jobs", "share"]
     if mentions.empty or volume.empty:
-        return pd.DataFrame(columns=columns)
+        return _empty(columns)
     jobs = volume.groupby("role", as_index=False)["jobs"].sum()
     counts = mentions.groupby(["role", "skill"], as_index=False)["mentions"].sum()
     out = counts.merge(jobs, on="role", how="left")
@@ -163,7 +178,7 @@ def half_changes(share: pd.DataFrame, volume: pd.DataFrame) -> tuple[pd.DataFram
     The split is the same calendar cut for every role. Returns an empty frame
     when the window has fewer than two periods.
     """
-    empty = pd.DataFrame(columns=[
+    empty = _empty([
         "role", "skill", "earlier_share", "recent_share", "change_pp",
         "earlier_mentions", "recent_mentions", "earlier_jobs", "recent_jobs",
     ])
@@ -231,7 +246,7 @@ def contrast(totals: pd.DataFrame, role_a: str, role_b: str, per_role: int = 12)
     """Share in role A minus share in role B, for tools that lead either role."""
     columns = ["skill", "share_a", "share_b", "mentions_a", "mentions_b", "jobs_a", "jobs_b", "gap_pp"]
     if totals.empty:
-        return pd.DataFrame(columns=columns)
+        return _empty(columns)
     frames = []
     leaders = set()
     for role in (role_a, role_b):
@@ -243,7 +258,7 @@ def contrast(totals: pd.DataFrame, role_a: str, role_b: str, per_role: int = 12)
         leaders.update(qualified.nlargest(per_role, "share")["skill"])
         frames.append(part)
     if not leaders or len(frames) == 0:
-        return pd.DataFrame(columns=columns)
+        return _empty(columns)
     both = pd.concat(frames)
     rows = []
     for skill in leaders:
@@ -279,7 +294,7 @@ def dense_series(
     """Role × period × skill grid. Share is missing when the period is too thin."""
     columns = ["role", "period", "skill", "mentions", "jobs", "share"]
     if volume.empty or not skills:
-        return pd.DataFrame(columns=columns)
+        return _empty(columns)
     volume = _with_periods(volume)
     share = _with_periods(share)
     roles = order_roles(volume["role"].unique().tolist())
@@ -288,14 +303,14 @@ def dense_series(
     mentions = (
         share[["role", "period", "skill", "mentions"]]
         if not share.empty
-        else pd.DataFrame(columns=["role", "period", "skill", "mentions"])
+        else _empty(["role", "period", "skill", "mentions"])
     )
     merged = grid.merge(volume, on=["role", "period"], how="left").merge(
         mentions, on=["role", "period", "skill"], how="left",
     )
     merged["jobs"] = merged["jobs"].fillna(0).astype(int)
     merged["mentions"] = merged["mentions"].fillna(0).astype(int)
-    merged["share"] = pd.NA
+    merged["share"] = float("nan")
     has_jobs = merged["jobs"] >= max(min_jobs, 1)
     merged.loc[has_jobs, "share"] = merged.loc[has_jobs, "mentions"] / merged.loc[has_jobs, "jobs"] * 100
     return merged

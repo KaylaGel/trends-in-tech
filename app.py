@@ -516,7 +516,7 @@ def main() -> None:
     with st.sidebar:
         st.header("Filters")
         roles = st.multiselect("Role", options["roles"], default=default_roles)
-        window_label = st.radio("History", [label for label, _ in WINDOWS], index=1)
+        window_label = st.radio("History", [label for label, _ in WINDOWS], index=len(WINDOWS) - 1)
         grain = st.segmented_control("Group postings by", list(GRAINS), default="Week") or "Week"
         countries = st.multiselect("Country", options["countries"], default=options["countries"])
         seniorities = st.multiselect("Seniority", options["seniorities"], default=options["seniorities"])
