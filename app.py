@@ -1,7 +1,8 @@
 """
 Tool-trend dashboard.
 
-Reads silver.jobs_cleaned and gold.skills_extracted from Postgres and shows how
+Reads silver.jobs_cleaned and gold.skills_extracted (a Parquet snapshot in
+data/, or Postgres when DATABASE_URL is set; see db.py) and shows how
 often Data Engineering and AI / ML postings mention each tool. Share is
 recomputed here so it stays correct when filters span countries, seniorities,
 or skill types. Raw counts track scrape volume, so the charts use share.
