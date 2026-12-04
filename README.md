@@ -6,8 +6,8 @@ Dashboard for skill demand across engineering domains. It reads two tables from 
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-streamlit run app.py                    # reads data/
-DATABASE_URL=postgresql://... streamlit run app.py   # reads Postgres live
+streamlit run app.py                    
+DATABASE_URL=postgresql://... streamlit run app.py   
 ```
 
 ## Refresh the snapshot
