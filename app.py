@@ -203,6 +203,31 @@ def load_volume(
 
 
 @st.cache_data(ttl=300)
+def load_title_counts(
+    roles: tuple[str, ...],
+    countries: tuple[str, ...],
+    seniorities: tuple[str, ...],
+    title_kw: str,
+    start: str,
+    end: str,
+) -> pd.DataFrame:
+    """Postings per actual job title within each role category."""
+    where, params = _job_filters(list(roles), list(countries), list(seniorities), title_kw)
+    return get_db().execute(
+        f"""
+        SELECT role_category AS role, title, COUNT(*) AS postings
+        FROM {SILVER}
+        WHERE {where}
+          AND date_posted BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+          AND title IS NOT NULL
+        GROUP BY 1, 2
+        ORDER BY 1, 3 DESC, 2
+        """,
+        [*params, start, end],
+    ).df()
+
+
+@st.cache_data(ttl=300)
 def load_jobs(
     roles: tuple[str, ...],
     countries: tuple[str, ...],
@@ -342,11 +367,13 @@ def chart_trends(
     if not roles:
         return None
     colors = _skill_colors(sorted({skill for skills in skills_by_role.values() for skill in skills}))
+    height = 340 * len(roles) + 80
     fig = make_subplots(
         rows=len(roles),
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.14 if len(roles) > 1 else 0.08,
+        # About 100px between panels. A fixed fraction breaks plotly's limit past 8 roles.
+        vertical_spacing=100 / height if len(roles) > 1 else 0.08,
         subplot_titles=[
             f"{role} · {int(series.loc[series['role'] == role].drop_duplicates('period')['jobs'].sum())} postings"
             for role in roles
@@ -387,7 +414,7 @@ def chart_trends(
         _time_axis(fig, grain)
     if not seen:
         return None
-    return _style(fig, 340 * len(roles) + 80, bottom=64)
+    return _style(fig, height, bottom=64)
 
 
 def chart_movers(moves: pd.DataFrame) -> go.Figure | None:
@@ -439,6 +466,88 @@ def chart_contrast(gaps: pd.DataFrame, role_a: str, role_b: str) -> go.Figure | 
     )
     fig.add_vline(x=0, line_width=1, line_color="rgba(128,128,128,0.6)")
     return _style(fig, max(360, 28 * len(plot) + 110))
+
+
+MAX_ROLE_CARDS = 4
+TITLES_SHOWN = 3
+
+
+def _role_summary(roles: list[str], volume: pd.DataFrame, totals: pd.DataFrame, titles: pd.DataFrame) -> None:
+    """One card per role when few are selected; totals and a table when many are."""
+    jobs_by_role = volume.groupby("role")["jobs"].sum() if not volume.empty else pd.Series(dtype=int)
+    distinct_tools = totals["skill"].nunique() if not totals.empty else 0
+
+    def _leader(role: str):
+        hit = totals[totals["role"] == role].head(1)
+        return None if hit.empty else hit.iloc[0]
+
+    def _titles(role: str) -> tuple[str, int]:
+        """The most common actual titles behind a category, and how many distinct titles it holds."""
+        part = titles[titles["role"] == role] if not titles.empty else titles
+        if part.empty:
+            return "", 0
+        top = ", ".join(f"{row.title} ({row.postings})" for row in part.head(TITLES_SHOWN).itertuples())
+        more = len(part) - TITLES_SHOWN
+        return (f"{top}, +{more} more" if more > 0 else top), len(part)
+
+    if len(roles) <= MAX_ROLE_CARDS:
+        cols = st.columns(len(roles) + 1)
+        for col, role in zip(cols, roles):
+            jobs = int(jobs_by_role.get(role, 0))
+            leader = _leader(role)
+            help_text = None
+            if leader is not None:
+                help_text = f"Most mentioned: {leader['skill']} in {leader['share']:.0f}% of postings"
+            col.metric(role, f"{jobs:,} postings", help=help_text, border=True)
+            common, _ = _titles(role)
+            if common:
+                col.caption(f"Titles: {common}")
+            if 0 < jobs < THIN_SAMPLE:
+                col.caption(f"Thin sample — shares will jump around with {jobs} postings.")
+        cols[-1].metric("Distinct tools", f"{distinct_tools:,}", border=True)
+        return
+
+    thin = [role for role in roles if 0 < int(jobs_by_role.get(role, 0)) < THIN_SAMPLE]
+    cols = st.columns(4)
+    cols[0].metric("Postings", f"{int(jobs_by_role.sum()):,}", border=True)
+    cols[1].metric("Roles", f"{len(roles):,}", border=True)
+    cols[2].metric("Distinct tools", f"{distinct_tools:,}", border=True)
+    cols[3].metric(
+        "Thin-sample roles",
+        f"{len(thin):,}",
+        help=f"Roles with fewer than {THIN_SAMPLE} postings. Their shares will jump around.",
+        border=True,
+    )
+    rows = []
+    for role in roles:
+        jobs = int(jobs_by_role.get(role, 0))
+        leader = _leader(role)
+        common, distinct = _titles(role)
+        rows.append({
+            "Role": role,
+            "Postings": jobs,
+            "Common titles": common,
+            "Distinct titles": distinct,
+            "Top tool": None if leader is None else leader["skill"],
+            "Top tool share": None if leader is None else float(leader["share"]),
+            "Sample": "Thin" if 0 < jobs < THIN_SAMPLE else "",
+        })
+    table = pd.DataFrame(rows).sort_values("Postings", ascending=False)
+    st.dataframe(
+        table,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Postings": st.column_config.ProgressColumn(
+                "Postings", format="%d", min_value=0, max_value=max(int(table["Postings"].max()), 1),
+            ),
+            "Common titles": st.column_config.TextColumn(
+                "Common titles", width="large",
+                help="Actual posting titles behind the role category, most frequent first, with posting counts.",
+            ),
+            "Top tool share": st.column_config.NumberColumn("Top tool share", format="%.0f%%"),
+        },
+    )
 
 
 def _ranking_table(totals: pd.DataFrame, share: pd.DataFrame, volume: pd.DataFrame, changes: pd.DataFrame) -> pd.DataFrame:
@@ -571,17 +680,12 @@ def main() -> None:
     share = attach_share(mentions, volume)
     leaders = top_skills(totals, per_role)
 
-    metric_cols = st.columns(len(roles) + 1)
-    for index, role in enumerate(roles):
-        jobs = int(volume.loc[volume["role"] == role, "jobs"].sum()) if not volume.empty else 0
-        leader = totals[totals["role"] == role].head(1)
-        help_text = None
-        if not leader.empty:
-            help_text = f"Most mentioned: {leader.iloc[0]['skill']} in {leader.iloc[0]['share']:.0f}% of postings"
-        metric_cols[index].metric(role, f"{jobs:,} postings", help=help_text, border=True)
-        if 0 < jobs < THIN_SAMPLE:
-            metric_cols[index].caption(f"Thin sample — shares will jump around with {jobs} postings.")
-    metric_cols[-1].metric("Distinct tools", f"{totals['skill'].nunique() if not totals.empty else 0:,}", border=True)
+    try:
+        titles = load_title_counts(tuple(roles), tuple(countries), tuple(seniorities), title_kw, start_s, end_s)
+    except Exception as exc:
+        st.warning(f"Could not load job titles. {exc}")
+        titles = pd.DataFrame(columns=["role", "title", "postings"])
+    _role_summary(roles, volume, totals, titles)
 
     st.subheader("Which tools show up most")
     st.caption(f"Top {per_role} tools in each selected role, over this window. Length is the percent of postings that mention the tool.")
